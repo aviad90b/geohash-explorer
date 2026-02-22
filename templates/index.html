@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Geohash Explorer - Pro Edition</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; }
+        #map { height: 100%; width: 100%; z-index: 1; background-color: #f8f9fa; }
+
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 1000;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 8px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            width: 320px;
+            /* הוספנו overflow כדי שהכותרת תעטוף יפה את הפינות */
+            overflow: hidden;
+        }
+
+        /* --- עיצוב אזור הגרירה (Drag Handle) --- */
+        #ui-header {
+            margin: 0;
+            padding: 15px 20px;
+            background-color: #f1f3f5;
+            color: #333;
+            border-bottom: 1px solid #e9ecef;
+            cursor: grab;
+            user-select: none; /* מונע סימון טקסט בטעות בזמן גרירה */
+            font-size: 1.17em;
+            font-weight: bold;
+        }
+        #ui-header:active {
+            cursor: grabbing;
+            background-color: #e9ecef;
+        }
+
+        /* עטיפה לתוכן עצמו */
+        #ui-content {
+            padding: 20px;
+        }
+
+        textarea {
+            width: 100%;
+            padding: 10px;
+            margin-bottom: 15px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-size: 14px;
+            resize: vertical;
+            font-family: monospace;
+        }
+
+        button {
+            width: 100%;
+            padding: 10px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            transition: background-color 0.3s;
+        }
+        button:hover { background-color: #0056b3; }
+
+        .copy-btn {
+            background-color: #28a745;
+            margin-top: 10px;
+            font-size: 14px;
+            display: none;
+        }
+        .copy-btn:hover { background-color: #218838; }
+
+        #info { margin-top: 15px; font-size: 14px; color: #444; line-height: 1.6; }
+
+        .geohash-label {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 20px;
+            color: rgba(50, 50, 50, 0.7);
+            font-family: monospace;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px white;
+        }
+
+        #contextMenu {
+            display: none;
+            position: absolute;
+            z-index: 10000;
+            background: white;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            padding: 5px 0;
+            min-width: 200px;
+            font-size: 14px;
+        }
+        .menu-item { padding: 10px 15px; cursor: pointer; color: #333; transition: background 0.2s; }
+        .menu-item:hover { background-color: #f0f0f0; }
+        .menu-divider { height: 1px; background-color: #eee; margin: 5px 0; }
+
+        .measure-marker {
+            background-color: #dc3545; color: white; border-radius: 50%;
+            text-align: center; line-height: 24px; font-weight: bold;
+            border: 2px solid white; box-shadow: 0 2px 5px rgba(0,0,0,0.3); cursor: grab;
+        }
+        .measure-marker:active { cursor: grabbing; }
+        .measure-tooltip {
+            background: rgba(255,255,255,0.9); border: 1px solid #dc3545;
+            border-radius: 4px; font-weight: bold; color: #dc3545; padding: 4px 8px; font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-container">
+        <div id="ui-header">Geohash Explorer</div>
+
+        <div id="ui-content">
+            <textarea id="geohashInput" rows="3" placeholder="Paste geohashes here...&#10;(comma, space, or tab separated)" onkeypress="handleKeyPress(event)"></textarea>
+            <button onclick="drawGeohashesFromInput()">Show on Map</button>
+
+            <div id="info">Waiting for data...</div>
+            <button id="copyBtn" class="copy-btn" onclick="copyCoordinates()">Copy Center (Lat, Lon)</button>
+        </div>
+    </div>
+
+    <div id="contextMenu">
+        <div class="menu-item" id="menuCopyExact" onclick="copyExactLocation()">📋 Copy Exact Location</div>
+        <div class="menu-divider"></div>
+        <div class="menu-item" id="menuStartMeasure" onclick="startMeasurement()">📏 Measure Distance From Here</div>
+        <div class="menu-item" id="menuEndMeasure" onclick="endMeasurement()">🎯 Finish Measurement Here</div>
+        <div class="menu-item" id="menuClearMeasure" onclick="clearMeasurement()">❌ Clear Measurement</div>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/ngeohash@0.6.3/main.min.js"></script>
+
+    <script>
+        // --- לוגיקת גרירת החלונית (Drag & Drop UI) ---
+        const uiContainer = document.getElementById('ui-container');
+        const uiHeader = document.getElementById('ui-header');
+
+        let isDraggingUI = false;
+        let dragStartX, dragStartY, initialLeft, initialTop;
+
+        uiHeader.addEventListener('mousedown', function(e) {
+            isDraggingUI = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+
+            // מחשב את המיקום ההתחלתי המדויק
+            const rect = uiContainer.getBoundingClientRect();
+            initialLeft = rect.left;
+            initialTop = rect.top;
+        });
+
+        document.addEventListener('mousemove', function(e) {
+            if (!isDraggingUI) return;
+
+            const dx = e.clientX - dragStartX;
+            const dy = e.clientY - dragStartY;
+
+            uiContainer.style.left = (initialLeft + dx) + 'px';
+            uiContainer.style.top = (initialTop + dy) + 'px';
+            uiContainer.style.right = 'auto'; // מבטל התנגשויות עיצוב
+        });
+
+        document.addEventListener('mouseup', function() {
+            isDraggingUI = false;
+        });
+
+        // --- אתחול המפה ושכבות ---
+        const map = L.map('map', {zoomControl: false}).setView([31.5, 34.8], 7);
+        // מחזיר את כפתורי הזום לפינה הימנית העליונה כדי שלא יתנגשו עם החלונית
+        L.control.zoom({ position: 'topright' }).addTo(map);
+
+        const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+        const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: '© Esri' });
+
+        osmLayer.addTo(map);
+        L.control.layers({"Street Map": osmLayer, "Satellite": satelliteLayer}, null, {position: 'topright'}).addTo(map);
+
+        const gridLayer = L.layerGroup().addTo(map);
+        const highlightLayer = L.layerGroup().addTo(map);
+        let measurementLayer = L.layerGroup().addTo(map);
+
+        let targetCoords = null;
+
+        // --- טיפול בהזנת גיאוהאשים ---
+        function handleKeyPress(event) {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                drawGeohashesFromInput();
+            }
+        }
+
+        function drawGeohashesFromInput() {
+            const rawText = document.getElementById('geohashInput').value;
+            const hashes = rawText.split(/[\s,;\t\n]+/).filter(h => h.trim().length > 0);
+            focusOnGeohashes(hashes);
+        }
+
+        function focusOnGeohashes(hashes) {
+            highlightLayer.clearLayers();
+            if (hashes.length === 0) return;
+
+            let allBounds = L.latLngBounds();
+            let validCount = 0;
+            let lastValidCenter = null;
+
+            hashes.forEach(hash => {
+                hash = hash.toLowerCase().trim();
+                try {
+                    const bbox = geohash.decode_bbox(hash);
+                    const bounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
+                    lastValidCenter = geohash.decode(hash);
+
+                    L.rectangle(bounds, { color: "#0056b3", weight: 3, fillColor: "#007bff", fillOpacity: 0.3 }).addTo(highlightLayer);
+                    allBounds.extend(bounds);
+                    validCount++;
+                } catch(e) { console.warn("Invalid geohash skipped:", hash); }
+            });
+
+            const infoDiv = document.getElementById('info');
+            const copyBtn = document.getElementById('copyBtn');
+
+            if (validCount > 0) {
+                map.fitBounds(allBounds, {maxZoom: 16, padding: [20, 20]});
+                if (validCount === 1) {
+                    targetCoords = {lat: lastValidCenter.latitude, lon: lastValidCenter.longitude};
+                    infoDiv.innerHTML = `<strong>Geohash:</strong> ${hashes[0]} <br/><strong>Lat:</strong> ${targetCoords.lat.toFixed(6)} <br/><strong>Lon:</strong> ${targetCoords.lon.toFixed(6)}`;
+                    copyBtn.style.display = 'block';
+                } else {
+                    targetCoords = null;
+                    infoDiv.innerHTML = `<strong>${validCount}</strong> valid geohashes loaded and displayed.`;
+                    copyBtn.style.display = 'none';
+                }
+            } else {
+                infoDiv.innerHTML = `<span style="color:red;">No valid geohashes found!</span>`;
+                copyBtn.style.display = 'none';
+            }
+        }
+
+        function copyCoordinates() {
+            if (targetCoords) {
+                navigator.clipboard.writeText(`${targetCoords.lat.toFixed(6)},${targetCoords.lon.toFixed(6)}`).then(() => {
+                    const btn = document.getElementById('copyBtn');
+                    const originalText = btn.innerText;
+                    btn.innerText = "Copied! ✔️";
+                    btn.style.backgroundColor = "#17a2b8";
+                    setTimeout(() => { btn.innerText = originalText; btn.style.backgroundColor = "#28a745"; }, 2000);
+                });
+            }
+        }
+
+        // --- לוגיקת קליק ימני ומדידת מרחק ---
+        let contextMenuLatLng = null;
+        let measureStartMarker = null;
+        let measureEndMarker = null;
+        let measurePolyline = null;
+        let measureTooltip = null;
+
+        map.on('contextmenu', function(e) {
+            contextMenuLatLng = e.latlng;
+            const menu = document.getElementById('contextMenu');
+            menu.style.display = 'block';
+            menu.style.left = e.originalEvent.pageX + 'px';
+            menu.style.top = e.originalEvent.pageY + 'px';
+
+            document.getElementById('menuStartMeasure').style.display = (!measureStartMarker || (measureStartMarker && measureEndMarker)) ? 'block' : 'none';
+            document.getElementById('menuEndMeasure').style.display = (measureStartMarker && !measureEndMarker) ? 'block' : 'none';
+            document.getElementById('menuClearMeasure').style.display = (measureStartMarker) ? 'block' : 'none';
+        });
+
+        map.on('click', function() { document.getElementById('contextMenu').style.display = 'none'; });
+
+        function copyExactLocation() {
+            if (contextMenuLatLng) {
+                navigator.clipboard.writeText(`${contextMenuLatLng.lat.toFixed(6)},${contextMenuLatLng.lng.toFixed(6)}`).then(() => {
+                    document.getElementById('contextMenu').style.display = 'none';
+                });
+            }
+        }
+
+        function startMeasurement() {
+            clearMeasurement();
+            document.getElementById('contextMenu').style.display = 'none';
+            measureStartMarker = L.marker(contextMenuLatLng, { draggable: true, icon: L.divIcon({className: 'measure-marker', html: 'A', iconSize: [24, 24], iconAnchor: [12, 12]}) }).addTo(measurementLayer);
+            measureStartMarker.on('drag', updateMeasurementLine);
+        }
+
+        function endMeasurement() {
+            document.getElementById('contextMenu').style.display = 'none';
+            if (!measureStartMarker) return;
+            measureEndMarker = L.marker(contextMenuLatLng, { draggable: true, icon: L.divIcon({className: 'measure-marker', html: 'B', iconSize: [24, 24], iconAnchor: [12, 12]}) }).addTo(measurementLayer);
+            measurePolyline = L.polyline([measureStartMarker.getLatLng(), measureEndMarker.getLatLng()], { color: '#dc3545', weight: 3, dashArray: '5, 5' }).addTo(measurementLayer);
+            measureTooltip = L.tooltip({ permanent: true, direction: 'center', className: 'measure-tooltip' })
+                .setLatLng(measurePolyline.getBounds().getCenter()).setContent(getDistanceText()).addTo(measurementLayer);
+            measureEndMarker.on('drag', updateMeasurementLine);
+        }
+
+        function updateMeasurementLine() {
+            if (!measureStartMarker || !measureEndMarker || !measurePolyline) return;
+            measurePolyline.setLatLngs([measureStartMarker.getLatLng(), measureEndMarker.getLatLng()]);
+            measureTooltip.setLatLng(measurePolyline.getBounds().getCenter()).setContent(getDistanceText());
+        }
+
+        function getDistanceText() {
+            const dist = measureStartMarker.getLatLng().distanceTo(measureEndMarker.getLatLng());
+            return dist > 1000 ? (dist / 1000).toFixed(2) + " km" : dist.toFixed(0) + " m";
+        }
+
+        function clearMeasurement() {
+            measurementLayer.clearLayers();
+            measureStartMarker = null; measureEndMarker = null; measurePolyline = null; measureTooltip = null;
+            document.getElementById('contextMenu').style.display = 'none';
+        }
+
+        // --- לוגיקת הרשת הגלובלית (Grid) ---
+        function getPrecisionForZoom(zoom) {
+            if (zoom <= 3) return 1; if (zoom <= 6) return 2; if (zoom <= 9) return 3;
+            if (zoom <= 11) return 4; if (zoom <= 14) return 5; if (zoom <= 16) return 6;
+            if (zoom <= 18) return 7; return 8;
+        }
+
+        function updateGrid() {
+            gridLayer.clearLayers();
+            const bounds = map.getBounds();
+            const zoom = map.getZoom();
+            const precision = getPrecisionForZoom(zoom);
+
+            const minLat = Math.max(-90, bounds.getSouthWest().lat);
+            const minLon = Math.max(-180, bounds.getSouthWest().lng);
+            const maxLat = Math.min(90, bounds.getNorthEast().lat);
+            const maxLon = Math.min(180, bounds.getNorthEast().lng);
+
+            try {
+                const hashes = geohash.bboxes(minLat, minLon, maxLat, maxLon, precision);
+                if (hashes.length > 2500) return;
+
+                hashes.forEach(h => {
+                    const bbox = geohash.decode_bbox(h);
+                    const rectBounds = [[bbox[0], bbox[1]], [bbox[2], bbox[3]]];
+                    L.rectangle(rectBounds, { color: "#3388ff", weight: 1, fillOpacity: 0, opacity: 0.4 }).addTo(gridLayer);
+                    const centerLat = (bbox[0] + bbox[2]) / 2;
+                    const centerLon = (bbox[1] + bbox[3]) / 2;
+                    L.marker([centerLat, centerLon], {
+                        icon: L.divIcon({ className: 'geohash-label', html: `<span>${h.slice(-1)}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] }),
+                        interactive: false
+                    }).addTo(gridLayer);
+                });
+            } catch(e) {}
+        }
+
+        map.on('moveend', updateGrid); map.on('zoomend', updateGrid); updateGrid();
+
+        // WebSocket handling
+        const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+        ws.onmessage = function(event) {
+            const data = JSON.parse(event.data);
+            if (data.geohash) {
+                document.getElementById('geohashInput').value = data.geohash;
+                drawGeohashesFromInput();
+            }
+        };
+    </script>
+</body>
+</html>
